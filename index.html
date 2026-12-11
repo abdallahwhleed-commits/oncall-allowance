@@ -98,7 +98,15 @@
 <div id="login" class="np"><div class="lbox">
   <h2>بدلات الخفارة</h2>
   <p id="lMsg">جارٍ التحميل…</p>
-  <button class="b" id="bIn" style="display:none">تسجيل الدخول بحساب Google</button>
+  <div id="lForm" style="display:none">
+    <div style="display:flex;flex-direction:column;gap:8px;margin:6px 0 10px">
+      <input id="lEmail" type="email" placeholder="البريد الإلكتروني" dir="ltr" autocomplete="username">
+      <input id="lPass" type="password" placeholder="كلمة المرور (6 أحرف على الأقل)" dir="ltr" autocomplete="current-password">
+      <button class="b" id="bEmail">دخول</button>
+      <button class="b w s" id="bSignup">أول مرة؟ إنشاء الحساب بهذا البريد وكلمة المرور</button>
+    </div>
+    <button class="b w" id="bIn">تسجيل الدخول بحساب Google</button>
+  </div>
 </div></div>
 <main>
 
@@ -565,10 +573,59 @@ function firstLoad(){
 function showLogin(msg,signedIn){
   $('login').style.display='';
   $('lMsg').innerHTML=msg;
-  $('bIn').style.display=signedIn?'none':'';
+  $('lForm').style.display=signedIn?'none':'';
+  // داخل تطبيق أندرويد: زر Google يعمل عبر تسجيل الدخول الأصلي (NATIVE_GOOGLE)،
+  // وفي أي WebView آخر بدونه يُخفى لأن Google يمنع تسجيل الدخول من داخل التطبيقات
+  $('bIn').style.display=IN_APP&&!NATIVE_GOOGLE?'none':'';
   $('bOut').style.display=signedIn?'':'none';
 }
-$('bIn').onclick=()=>U.signInWithPopup(auth,new U.GoogleAuthProvider()).catch(e=>{
+const IN_APP=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform())||/\bwv\b/.test(navigator.userAgent);
+// إضافة @capacitor-firebase/authentication في تطبيق أندرويد (skipNativeAuth: true في capacitor.config.json)
+const NATIVE_GOOGLE=IN_APP&&window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.FirebaseAuthentication||null;
+// يفتح نافذة اختيار حساب Google الأصلية، ثم يسجّل الدخول في Firebase Web SDK بالرمز الناتج
+async function nativeGoogleSignIn(){
+  let r;
+  try{r=await NATIVE_GOOGLE.signInWithGoogle();}
+  catch(e){
+    console.error(e);
+    const m=String(e&&(e.message||e.code)||e);
+    if(/cancel/i.test(m))return;
+    showLogin(/developer|10:|DEVELOPER_ERROR|no credentials/i.test(m)
+      ?'تعذّر تسجيل الدخول بـ Google داخل التطبيق.<br>تأكد من إضافة بصمة <b>SHA-1</b> للتطبيق في Firebase Console (Project settings ← تطبيق Android) ثم تنزيل <code>google-services.json</code> من جديد.<br><span class="muted">'+esc(m)+'</span>'
+      :'تعذّر تسجيل الدخول: <code>'+esc(m)+'</code>');
+    return;
+  }
+  const c=r&&r.credential;
+  if(!c||!c.idToken){showLogin('تعذّر تسجيل الدخول: لم يُرجع Google رمز الدخول (idToken)');return;}
+  await U.signInWithCredential(auth,U.GoogleAuthProvider.credential(c.idToken,c.accessToken||null));
+}
+function authMsg(e){
+  return ({
+    'auth/invalid-email':'البريد الإلكتروني غير صحيح',
+    'auth/missing-password':'اكتب كلمة المرور',
+    'auth/weak-password':'كلمة المرور قصيرة — 6 أحرف على الأقل',
+    'auth/email-already-in-use':'هذا البريد له حساب مسبقاً — اضغط «دخول»',
+    'auth/invalid-credential':'البريد أو كلمة المرور غير صحيحة. إذا كانت أول مرة، اضغط «إنشاء الحساب»',
+    'auth/wrong-password':'كلمة المرور غير صحيحة',
+    'auth/user-not-found':'لا يوجد حساب بهذا البريد — اضغط «إنشاء الحساب»',
+    'auth/too-many-requests':'محاولات كثيرة — انتظر قليلاً ثم حاول مجدداً',
+    'auth/network-request-failed':'لا يوجد اتصال بالإنترنت',
+    'auth/operation-not-allowed':'الدخول بالبريد وكلمة المرور غير مفعّل في Firebase (Authentication ← Sign-in method ← Email/Password ← Enable)'
+  })[e.code]||('تعذّر تسجيل الدخول: '+(e.code||e.message));
+}
+function emailAuth(create){
+  const em=$('lEmail').value.trim(),pw=$('lPass').value;
+  if(!em||!pw)return toast('اكتب البريد الإلكتروني وكلمة المرور');
+  if(!U)return toast('جارٍ التحميل… حاول بعد لحظة');
+  (create?U.createUserWithEmailAndPassword:U.signInWithEmailAndPassword)(auth,em,pw)
+    .catch(e=>{console.error(e);toast(authMsg(e));});
+}
+$('bEmail').onclick=()=>emailAuth(false);
+$('bSignup').onclick=()=>emailAuth(true);
+$('lPass').onkeydown=e=>{if(e.key==='Enter')emailAuth(false);};
+$('bIn').onclick=()=>{
+  if(!U)return toast('جارٍ التحميل… حاول بعد لحظة');
+  return (NATIVE_GOOGLE?nativeGoogleSignIn():U.signInWithPopup(auth,new U.GoogleAuthProvider())).catch(e=>{
   console.error(e);
   const host=location.hostname;
   let msg;
@@ -583,7 +640,10 @@ $('bIn').onclick=()=>U.signInWithPopup(auth,new U.GoogleAuthProvider()).catch(e=
   else msg='تعذّر تسجيل الدخول: <code>'+esc(e.code||e.message)+'</code>';
   showLogin(msg);
 });
-$('bOut').onclick=()=>U.signOut(auth).then(()=>location.reload());
+};
+// في التطبيق نخرج من حساب Google الأصلي أيضاً، حتى تظهر نافذة اختيار الحساب في المرة القادمة
+$('bOut').onclick=()=>Promise.resolve(NATIVE_GOOGLE&&NATIVE_GOOGLE.signOut().catch(console.error))
+  .then(()=>U.signOut(auth)).then(()=>location.reload());
 (async()=>{
   try{
     const base=`https://www.gstatic.com/firebasejs/${FBV}/`;
