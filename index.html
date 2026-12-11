@@ -581,7 +581,16 @@ function showLogin(msg,signedIn){
 }
 const IN_APP=!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform())||/\bwv\b/.test(navigator.userAgent);
 // إضافة @capacitor-firebase/authentication في تطبيق أندرويد (skipNativeAuth: true في capacitor.config.json)
-const NATIVE_GOOGLE=IN_APP&&window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.FirebaseAuthentication||null;
+// الصفحة تُحمَّل من GitHub Pages بدون @capacitor/core، لذا Capacitor.Plugins تبقى فارغة؛
+// نستدعي الإضافة مباشرة عبر جسر Capacitor إذا كانت مسجّلة في التطبيق (PluginHeaders)
+const NATIVE_GOOGLE=(()=>{
+  const C=window.Capacitor;
+  if(!IN_APP||!C)return null;
+  if(C.Plugins&&C.Plugins.FirebaseAuthentication)return C.Plugins.FirebaseAuthentication;
+  if(!C.nativePromise||!(C.PluginHeaders||[]).some(h=>h.name==='FirebaseAuthentication'))return null;
+  const call=m=>(o)=>C.nativePromise('FirebaseAuthentication',m,o||{});
+  return {signInWithGoogle:call('signInWithGoogle'),signOut:call('signOut')};
+})();
 // يفتح نافذة اختيار حساب Google الأصلية، ثم يسجّل الدخول في Firebase Web SDK بالرمز الناتج
 async function nativeGoogleSignIn(){
   let r;
