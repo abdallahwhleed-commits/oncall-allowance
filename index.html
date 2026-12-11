@@ -150,7 +150,7 @@
     <div class="row">
       <label>الشهر:</label><input type="month" id="mMonth">
       <label><input type="checkbox" id="mSep"> كل صيدلاني في صفحة مستقلة</label>
-      <button class="b" onclick="window.print()">PDF ملخص الشهر</button>
+      <button class="b" onclick="printMonth()">PDF ملخص الشهر</button>
     </div>
     <p class="muted">يجمع كل الخفارات التي اخترتها في صفحة «إنشاء الأوراق» خلال هذا الشهر (حسب تاريخ الخفارة) مع أيام بدلها، لكل صيدلاني.</p>
   </div>
@@ -423,13 +423,33 @@ function drawSheets(){
       <div class="sh-f">${SIGS.map(s=>`<div>${s}</div>`).join('')}</div></div>`;}).join('');
   $('btns').innerHTML=subs.map((s,si)=>`<button class="b" onclick="printS(${si})">PDF الورقة ${si+1} (${WD[s.getDay()]} ${dm(s)})</button>`).join('');
 }
+/* الطباعة / حفظ PDF.
+   - cls: صنف على body يحدد ما يُطبع (one: ورقة واحدة، onep: صيدلاني واحد). لا نزيله بعد الطباعة مباشرة،
+     لأن window.print() في متصفح الهاتف لا ينتظر، فكان الصنف يُزال قبل تجهيز الملف فيُطبع الكل.
+     هذه الأصناف تؤثر فقط داخل @media print، فبقاؤها لا يغيّر شكل الصفحة، ونعيد ضبطها عند كل طباعة.
+   - داخل التطبيق: WebView يتجاهل window.print()، فنستدعي إضافة Printer الأصلية (نافذة الطباعة/حفظ PDF في أندرويد). */
+function doPrint(cls,name){
+  document.body.classList.remove('one','onep');
+  if(cls)document.body.classList.add(cls);
+  const C=window.Capacitor;
+  if(IN_APP){
+    if(C&&C.nativePromise&&(C.PluginHeaders||[]).some(h=>h.name==='Printer'))
+      C.nativePromise('Printer','print',{name:name||document.title}).catch(e=>{console.error(e);toast('تعذّر فتح نافذة PDF: '+(e.message||e));});
+    else toast('لتحميل PDF داخل التطبيق ثبّت آخر نسخة من التطبيق (APK)');
+    return;
+  }
+  // اسم ملف PDF في المتصفح يؤخذ من عنوان الصفحة
+  const old=document.title;
+  if(name){document.title=name;addEventListener('afterprint',()=>{document.title=old;},{once:true});}
+  window.print();
+}
 function printS(si){
   document.querySelectorAll('.sheet').forEach(s=>s.classList.toggle('pr',+s.dataset.si===si));
-  document.body.classList.add('one');window.print();document.body.classList.remove('one');
+  doPrint('one','الورقة '+(si+1));
 }
 function printP(idx){
   document.querySelectorAll('.sheet').forEach(s=>s.classList.toggle('pr',!idx||idx.includes(+s.dataset.i)));
-  document.body.classList.toggle('one',!!idx);window.print();document.body.classList.remove('one');
+  doPrint(idx?'one':null,'أوراق بدلات الخفارة');
 }
 
 /* ================= ملخص الشهر ================= */
@@ -453,10 +473,14 @@ function compCal(cs,y,m){
     <table class="cal">${rows}</table>`;
 }
 // طباعة جدول صيدلاني واحد فقط (احفظ كـ PDF من نافذة الطباعة)
+function monthName(){const [y,m]=$('mMonth').value.split('-').map(Number);return MONTHS[m-1]+' '+y;}
 function printPerson(pid){
-  document.querySelectorAll('#mDoc .pblock').forEach(b=>b.classList.toggle('pr',b.dataset.pid===pid));
-  document.body.classList.add('onep');window.print();document.body.classList.remove('onep');
+  let nm='';
+  document.querySelectorAll('#mDoc .pblock').forEach(b=>{const on=b.dataset.pid===pid;b.classList.toggle('pr',on);
+    if(on)nm=b.querySelector('.ph span').textContent;});
+  doPrint('onep','خفارات '+nm+' — '+monthName());
 }
+function printMonth(){doPrint(null,'ملخص الخفارات — '+monthName());}
 function renderMonth(){
   if(!$('mMonth').value)$('mMonth').value=ISO(new Date()).slice(0,7);
   const [y,m]=$('mMonth').value.split('-').map(Number),m2=m,sep=$('mSep').checked;
