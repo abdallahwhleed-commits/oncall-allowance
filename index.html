@@ -427,15 +427,17 @@ function drawSheets(){
    - cls: صنف على body يحدد ما يُطبع (one: ورقة واحدة، onep: صيدلاني واحد). لا نزيله بعد الطباعة مباشرة،
      لأن window.print() في متصفح الهاتف لا ينتظر، فكان الصنف يُزال قبل تجهيز الملف فيُطبع الكل.
      هذه الأصناف تؤثر فقط داخل @media print، فبقاؤها لا يغيّر شكل الصفحة، ونعيد ضبطها عند كل طباعة.
-   - داخل التطبيق: WebView يتجاهل window.print()، فنستدعي إضافة Printer الأصلية (نافذة الطباعة/حفظ PDF في أندرويد). */
-function doPrint(cls,name){
+   - داخل التطبيق: WebView يتجاهل window.print()، فننشئ ملف PDF في الصفحة (html2canvas + jsPDF)
+     ثم نحفظه على الجهاز ونفتح نافذة المشاركة عبر إضافتي Filesystem و Share.
+   - kind: 'sheets' (أوراق التسليم) أو 'month' (ملخص الشهر). */
+function doPrint(cls,name,kind){
   document.body.classList.remove('one','onep');
   if(cls)document.body.classList.add(cls);
-  const C=window.Capacitor;
   if(IN_APP){
-    if(C&&C.nativePromise&&(C.PluginHeaders||[]).some(h=>h.name==='Printer'))
-      C.nativePromise('Printer','print',{name:name||document.title}).catch(e=>{console.error(e);toast('تعذّر فتح نافذة PDF: '+(e.message||e));});
-    else toast('لتحميل PDF داخل التطبيق ثبّت آخر نسخة من التطبيق (APK)');
+    if(!hasPlugins('Filesystem','Share'))return toast('لتحميل PDF داخل التطبيق ثبّت آخر نسخة من التطبيق (APK)');
+    if(pdfBusy)return toast('جارٍ تجهيز ملف PDF…');
+    pdfBusy=true;
+    appPdf(kind,name).catch(e=>{console.error(e);toast('تعذّر إنشاء PDF: '+(e.message||e));}).finally(()=>{pdfBusy=false;});
     return;
   }
   // اسم ملف PDF في المتصفح يؤخذ من عنوان الصفحة
@@ -443,13 +445,99 @@ function doPrint(cls,name){
   if(name){document.title=name;addEventListener('afterprint',()=>{document.title=old;},{once:true});}
   window.print();
 }
+
+/* ---------- PDF داخل تطبيق أندرويد ----------
+   الصفحة تُحمَّل من GitHub Pages بدون @capacitor/core، فنستدعي الإضافات مباشرة عبر جسر Capacitor. */
+let pdfBusy=false,pdfLibP=null;
+function hasPlugins(...ns){
+  const C=window.Capacitor,h=(C&&C.PluginHeaders)||[];
+  return !!(C&&C.nativePromise)&&ns.every(n=>h.some(x=>x.name===n));
+}
+const nat=(plugin,method,opts)=>window.Capacitor.nativePromise(plugin,method,opts||{});
+function loadJs(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;
+  s.onerror=()=>no(new Error('تعذّر تحميل مكتبة PDF — تأكد من الاتصال بالإنترنت'));document.head.appendChild(s);});}
+function pdfLibs(){
+  pdfLibP=pdfLibP||Promise.all([
+    loadJs('https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'),
+    loadJs('https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js')
+  ]).catch(e=>{pdfLibP=null;throw e;});
+  return pdfLibP.then(()=>({h2c:window.html2canvas,JsPDF:(window.jspdf&&window.jspdf.jsPDF)||window.jsPDF}));
+}
+// ينسخ ما سيُطبع إلى حاوية مخفية بعرض A4، يرسم كل جزء صورةً، ويوزّعها على صفحات A4
+async function buildPdf(kind){
+  const {h2c,JsPDF}=await pdfLibs();
+  const PX=96/25.4,M=12,PH=297,PW=210;   // بكسل لكل ملم، الهامش، أبعاد الصفحة
+  const one=document.body.classList.contains('one'),onep=document.body.classList.contains('onep');
+  const box=document.createElement('div');
+  box.style.cssText='position:fixed;top:0;left:-10000px;width:210mm;background:#fff;direction:rtl';
+  const units=[];let sep=false;
+  if(kind==='sheets'){
+    document.querySelectorAll('#sheets .sheet').forEach(s=>{if(one&&!s.classList.contains('pr'))return;
+      const c=s.cloneNode(true);c.style.boxShadow='none';box.appendChild(c);units.push({el:c,page:true});});
+  }else{
+    const md=document.querySelector('#mDoc .mdoc');
+    if(md){
+      sep=md.classList.contains('sep');
+      const d=document.createElement('div');d.className='mdoc';
+      d.style.cssText='width:210mm;margin:0;box-shadow:none;padding:0 12mm';box.appendChild(d);
+      const h=md.querySelector('h1');if(h){const c=h.cloneNode(true);d.appendChild(c);units.push({el:c});}
+      md.querySelectorAll('.pblock').forEach(b=>{if(onep&&!b.classList.contains('pr'))return;
+        const c=b.cloneNode(true);c.querySelectorAll('.np').forEach(x=>x.remove());d.appendChild(c);units.push({el:c,blk:true});});
+    }
+  }
+  if(!units.some(u=>u.page||u.blk))throw new Error('لا يوجد محتوى للطباعة');
+  document.body.appendChild(box);
+  try{
+    // الارتفاع والمسافة بعد كل جزء (بالملم) كما في التخطيط الفعلي
+    units.forEach((u,i)=>{const r=u.el.getBoundingClientRect(),n=units[i+1];
+      u.w=r.width/PX;u.h=r.height/PX;u.gap=n&&!n.page?Math.max(0,n.el.getBoundingClientRect().top-r.bottom)/PX:0;});
+    const pdf=new JsPDF({unit:'mm',format:'a4',orientation:'portrait'});
+    let y=M,started=false,nBlk=0;
+    const newPage=()=>{if(started)pdf.addPage();started=true;y=M;};
+    const jpg=cv=>cv.toDataURL('image/jpeg',0.92);
+    for(const u of units){
+      const cv=await h2c(u.el,{scale:2,backgroundColor:'#ffffff',useCORS:true,logging:false});
+      if(u.page){newPage();pdf.addImage(jpg(cv),'JPEG',0,0,PW,PH);continue;}
+      const x=(PW-u.w)/2;
+      if(!started||(u.blk&&sep&&nBlk>0)||(y+u.h>PH-M&&y>M))newPage();
+      if(u.blk)nBlk++;
+      if(u.h<=PH-2*M){pdf.addImage(jpg(cv),'JPEG',x,y,u.w,u.h);y+=u.h+u.gap;continue;}
+      // جزء أطول من صفحة: يُقسَّم على أكثر من صفحة
+      const pxmm=cv.height/u.h;let off=0;
+      while(off<u.h-0.01){
+        const take=Math.min(PH-M-y,u.h-off),sc=document.createElement('canvas');
+        sc.width=cv.width;sc.height=Math.ceil(take*pxmm);
+        const g=sc.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,sc.width,sc.height);g.drawImage(cv,0,-Math.round(off*pxmm));
+        pdf.addImage(jpg(sc),'JPEG',x,y,u.w,take);off+=take;y+=take;
+        if(off<u.h-0.01)newPage();
+      }
+      y+=u.gap;
+    }
+    return pdf.output('datauristring').split(',')[1];
+  }finally{box.remove();}
+}
+async function appPdf(kind,name){
+  toast('جارٍ تجهيز ملف PDF…');
+  const data=await buildPdf(kind);
+  const fname=(name||'بدلات الخفارة').replace(/[\\/:*?"<>|]+/g,'-').trim()+'.pdf';
+  // 1) حفظ نسخة دائمة في مجلد Documents/بدلات الخفارة على الجهاز
+  let saved=false;
+  try{await nat('Filesystem','writeFile',{path:'بدلات الخفارة/'+fname,data,directory:'DOCUMENTS',recursive:true});saved=true;}
+  catch(e){console.error(e);}
+  // 2) نسخة في ذاكرة التطبيق المؤقتة للمشاركة
+  const r=await nat('Filesystem','writeFile',{path:'pdf/'+fname,data,directory:'CACHE',recursive:true});
+  toast(saved?'حُفظ الملف في: Documents/بدلات الخفارة':'لم يُحفظ في Documents — احفظه من نافذة المشاركة');
+  try{await nat('Share','share',{title:fname,files:[r.uri],dialogTitle:'مشاركة أو حفظ ملف PDF'});}
+  catch(e){if(!/cancel/i.test(String(e&&e.message||e)))throw e;}
+}
+
 function printS(si){
   document.querySelectorAll('.sheet').forEach(s=>s.classList.toggle('pr',+s.dataset.si===si));
-  doPrint('one','الورقة '+(si+1));
+  doPrint('one','الورقة '+(si+1),'sheets');
 }
 function printP(idx){
   document.querySelectorAll('.sheet').forEach(s=>s.classList.toggle('pr',!idx||idx.includes(+s.dataset.i)));
-  doPrint(idx?'one':null,'أوراق بدلات الخفارة');
+  doPrint(idx?'one':null,'أوراق بدلات الخفارة','sheets');
 }
 
 /* ================= ملخص الشهر ================= */
@@ -478,9 +566,9 @@ function printPerson(pid){
   let nm='';
   document.querySelectorAll('#mDoc .pblock').forEach(b=>{const on=b.dataset.pid===pid;b.classList.toggle('pr',on);
     if(on)nm=b.querySelector('.ph span').textContent;});
-  doPrint('onep','خفارات '+nm+' — '+monthName());
+  doPrint('onep','خفارات '+nm+' — '+monthName(),'month');
 }
-function printMonth(){doPrint(null,'ملخص الخفارات — '+monthName());}
+function printMonth(){doPrint(null,'ملخص الخفارات — '+monthName(),'month');}
 function renderMonth(){
   if(!$('mMonth').value)$('mMonth').value=ISO(new Date()).slice(0,7);
   const [y,m]=$('mMonth').value.split('-').map(Number),m2=m,sep=$('mSep').checked;
